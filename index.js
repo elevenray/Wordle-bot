@@ -2,7 +2,7 @@
 require('dotenv').config();
 const { Client, GatewayIntentBits, EmbedBuilder, Partials } = require('discord.js');
 const cron = require('node-cron');
-const { parseWordleResult, pointsForGuesses } = require('./wordleParser');
+const { pointsForGuesses } = require('./wordleParser');
 const { parseGroupResults } = require('./groupResultsParser');
 const { recordResult, getLeaderboard, getTodayResults } = require('./db');
 
@@ -195,7 +195,6 @@ async function backfillChannel(channel, { maxMessages = 5000, progressCallback }
   let logged = 0;
   let oldestSeen = null;
   const matchedAuthors = new Set();
-  const seenAuthors = new Set();
   const allUnresolvedNames = new Set();
 
   while (scanned < maxMessages) {
@@ -205,39 +204,16 @@ async function backfillChannel(channel, { maxMessages = 5000, progressCallback }
     for (const message of batch.values()) {
       scanned += 1;
 
-      // Check group-summary format first — this works even if posted by a bot
-      // (pre-made Wordle-tracking bots post these), unlike individual shares.
+      // Only group-summary messages are tracked (works even if posted by a
+      // bot, since pre-made Wordle-tracking bots post these). Individual
+      // "Wordle X/6" posts are intentionally NOT parsed.
       const groupResult = parseGroupResults(message.content);
       if (groupResult) {
         const summary = await processGroupResults(message, groupResult);
         logged += summary.logged;
         summary.unresolvedNames.forEach((n) => allUnresolvedNames.add(n));
         matchedAuthors.add(`${message.author.username} (group summary)`);
-        continue;
       }
-
-      if (message.author.bot) continue;
-      seenAuthors.add(message.author.username);
-
-      const parsed = parseWordleResult(message.content);
-      if (!parsed) continue;
-
-      matchedAuthors.add(message.author.username);
-      const points = pointsForGuesses(parsed.guesses, parsed.failed);
-      const dateKey = dateKeyForDate(message.createdAt);
-      const username = message.member?.displayName || message.author.username;
-
-      const result = recordResult({
-        userId: message.author.id,
-        username,
-        dateKey,
-        puzzle: parsed.puzzleNumber,
-        guesses: parsed.guesses,
-        failed: parsed.failed,
-        points,
-      });
-
-      if (result.isNewBest) logged += 1;
     }
 
     before = batch.last().id;
@@ -246,7 +222,7 @@ async function backfillChannel(channel, { maxMessages = 5000, progressCallback }
     if (batch.size < 100) break; // reached the start of the channel
   }
 
-  return { scanned, logged, oldestSeen, matchedAuthors: [...matchedAuthors], seenAuthors: [...seenAuthors], unresolvedNames: [...allUnresolvedNames] };
+  return { scanned, logged, oldestSeen, matchedAuthors: [...matchedAuthors], unresolvedNames: [...allUnresolvedNames] };
 }
 
 client.once('ready', () => {
@@ -295,38 +271,6 @@ client.on('messageCreate', async (message) => {
   }
 
   if (message.author.bot) return;
-  if (!inTrackedChannel) {
-    // Still allow commands to work in other channels, but skip parsing.
-  } else {
-    const parsed = parseWordleResult(message.content);
-    if (parsed) {
-      const points = pointsForGuesses(parsed.guesses, parsed.failed);
-      const dateKey = todayKey();
-      const username = message.member?.displayName || message.author.username;
-
-      const result = recordResult({
-        userId: message.author.id,
-        username,
-        dateKey,
-        puzzle: parsed.puzzleNumber,
-        guesses: parsed.guesses,
-        failed: parsed.failed,
-        points,
-      });
-
-      if (result.isNewBest) {
-        const scoreText = parsed.failed ? 'X/6' : `${parsed.guesses}/6`;
-        await message.react('✅').catch(() => {});
-        if (result.pointsDelta !== 0 || result.updated) {
-          await message.channel.send(
-            `📝 Logged **${username}**'s result for Wordle ${parsed.puzzleNumber}: **${scoreText}** (${points} pts) — that's their best of the day.`
-          );
-        }
-      }
-      return; // don't also process as a command
-    }
-  }
-
   // Commands
   const content = message.content.trim().toLowerCase();
   if (content === '!leaderboard' || content === '!wordleboard') {
@@ -337,7 +281,7 @@ client.on('messageCreate', async (message) => {
     await message.channel.send(
       [
         '**Wordle Leaderboard Bot**',
-        'Just post your Wordle share result (e.g. `Wordle 1,187 4/6`) in this channel and I\'ll track it automatically.',
+        'I track scores automatically from the daily group-summary message posted in this channel — no need to post your own result.',
         '`!leaderboard` — show the current standings',
         '`!today` — show today\'s submitted results',
         '`!backfill [max]` — (admin) scan past channel messages and build the leaderboard from history',
@@ -397,9 +341,9 @@ client.on('messageCreate', async (message) => {
     const statusMsg = await message.reply(`🔎 Scanning channel history (up to ${maxMessages} messages)... this may take a moment.`);
 
     try {
-      const { scanned, logged, oldestSeen, matchedAuthors, seenAuthors, unresolvedNames } = await backfillChannel(message.channel, { maxMessages });
+      const { scanned, logged, oldestSeen, matchedAuthors, unresolvedNames } = await backfillChannel(message.channel, { maxMessages });
       const oldestText = oldestSeen ? ` back to ${dateKeyForDate(oldestSeen)}` : '';
-      const authorSummary = `Saw messages from ${seenAuthors.length} user(s), matched Wordle results involving: ${matchedAuthors.join(', ') || 'none'}.`;
+      const authorSummary = `Found ${matchedAuthors.length} group-summary message(s) with results.`;
       const unresolvedText = unresolvedNames.length
         ? `\n⚠️ Couldn't match these names to a server member (tracked under their plain name instead): ${unresolvedNames.join(', ')}`
         : '';
@@ -413,8 +357,8 @@ client.on('messageCreate', async (message) => {
     }
   } else if (content.startsWith('!scandebug')) {
     // Diagnostic tool: shows a sample of recent messages that mention "wordle"
-    // but did NOT match the parser, so you can see why (screenshot instead of
-    // text, unusual formatting, etc). Usage: !scandebug [howManyToCheck]
+    // or "results" but did NOT match the group-summary parser, so you can see
+    // why (different format, wording, etc). Usage: !scandebug [howManyToCheck]
     if (!isAdmin(message)) {
       await message.reply('Only server admins can run this.');
       return;
@@ -425,35 +369,31 @@ client.on('messageCreate', async (message) => {
     try {
       const batch = await message.channel.messages.fetch({ limit: Math.min(checkCount, 100) });
       const nearMisses = [];
-      let textMatches = 0;
-      let imageOnly = 0;
+      let groupMatches = 0;
 
       for (const m of batch.values()) {
-        if (m.author.bot) continue;
-        const parsed = parseWordleResult(m.content);
-        if (parsed) {
-          textMatches += 1;
+        const groupResult = parseGroupResults(m.content);
+        if (groupResult) {
+          groupMatches += 1;
           continue;
         }
-        const mentionsWordle = /wordle/i.test(m.content);
-        const hasImage = m.attachments.size > 0 || m.embeds.length > 0;
-        if (mentionsWordle || hasImage) {
+        const looksRelevant = /wordle|results|streak/i.test(m.content || '');
+        if (looksRelevant) {
           nearMisses.push({
             author: m.author.username,
-            preview: m.content ? m.content.slice(0, 80) : '(no text)',
-            hasImage,
+            isBot: m.author.bot,
+            preview: m.content ? m.content.slice(0, 100) : '(no text)',
           });
         }
-        if (!m.content && hasImage) imageOnly += 1;
       }
 
       const lines = [
-        `Checked last ${batch.size} messages: ${textMatches} matched the parser, ${nearMisses.length} near-misses found, ${imageOnly} were image/attachment-only with no text.`,
+        `Checked last ${batch.size} messages: ${groupMatches} matched the group-summary parser, ${nearMisses.length} near-misses found.`,
       ];
       if (nearMisses.length > 0) {
-        lines.push('', '**Near-misses (didn\'t match, but mention Wordle or have an attachment):**');
+        lines.push('', '**Near-misses (mention Wordle/results/streak but didn\'t match):**');
         for (const nm of nearMisses.slice(0, 10)) {
-          lines.push(`• **${nm.author}**${nm.hasImage ? ' [has image/attachment]' : ''}: "${nm.preview}"`);
+          lines.push(`• **${nm.author}**${nm.isBot ? ' [bot]' : ''}: "${nm.preview}"`);
         }
       }
       await message.reply(lines.join('\n').slice(0, 1900));

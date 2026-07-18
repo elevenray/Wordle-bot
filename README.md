@@ -7,11 +7,10 @@ everyone's daily Wordle result (`Wordle 1,187 4/6`), tracks each person's
 
 ## How it works
 
-- Understands two message formats:
-  1. **Individual shares** — someone pastes their own `Wordle 1,187 4/6` result.
-  2. **Group-summary messages** — from pre-made Wordle-tracking bots that post one daily message grouping everyone by guess count (e.g. `4/6: <@user1> <@user2>`). This works even though it's posted by another bot. If the summary says "yesterday's results," the bot correctly logs it against yesterday's date, not today's.
+- Tracks scores from the **daily group-summary message** posted by a pre-made Wordle-tracking bot in your channel (e.g. one message grouping everyone by guess count: `4/6: <@user1> <@user2>`). This works even though it's posted by another bot. If the summary says "yesterday's results," it's correctly logged against yesterday's date, not today's.
+- Individual "Wordle 1,187 4/6" posts are **not** tracked — only the group summary is the source of truth.
 - Fewer guesses = more points: 1/6 → 6 pts, 2/6 → 5 pts, … 6/6 → 1 pt, failed (X/6) → 0 pts.
-- If someone posts more than once in a day, only their **best (lowest guess)** result counts.
+- If the summary (or a re-post of it) shows more than one result for the same person/day, only their **best (lowest guess)** result counts.
 - All data is stored locally in `data/db.json` — no external database needed.
 - Commands (type in the channel):
   - `!leaderboard` — show current standings
