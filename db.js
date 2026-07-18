@@ -23,9 +23,30 @@ const DB_PATH = path.join(__dirname, 'data', 'db.json');
 
 function ensureDb() {
   const dir = path.dirname(DB_PATH);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+
+  if (fs.existsSync(dir)) {
+    const stat = fs.statSync(dir);
+    if (!stat.isDirectory()) {
+      // Something (often a stray file from a GitHub web-upload that dropped an
+      // empty folder) is occupying this path as a plain file. Remove it and
+      // recreate as a real directory so storage can work.
+      console.warn(`Expected '${dir}' to be a directory but found a file — replacing it with a directory.`);
+      fs.unlinkSync(dir);
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } else {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
   if (!fs.existsSync(DB_PATH)) {
     fs.writeFileSync(DB_PATH, JSON.stringify({ users: {} }, null, 2));
+  } else {
+    const dbStat = fs.statSync(DB_PATH);
+    if (!dbStat.isFile()) {
+      console.warn(`Expected '${DB_PATH}' to be a file but found a directory — replacing it.`);
+      fs.rmSync(DB_PATH, { recursive: true, force: true });
+      fs.writeFileSync(DB_PATH, JSON.stringify({ users: {} }, null, 2));
+    }
   }
 }
 

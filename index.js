@@ -3,6 +3,7 @@ require('dotenv').config();
 const { Client, GatewayIntentBits, EmbedBuilder, Partials } = require('discord.js');
 const cron = require('node-cron');
 const { parseWordleResult, pointsForGuesses } = require('./wordleParser');
+const { parseGroupResults } = require('./groupResultsParser');
 const { recordResult, getLeaderboard, getTodayResults } = require('./db');
 
 const TOKEN = process.env.DISCORD_TOKEN;
@@ -41,6 +42,87 @@ function dateKeyForDate(date) {
 // Returns today's date key in the configured timezone, e.g. "2026-07-18"
 function todayKey() {
   return dateKeyForDate(new Date());
+}
+
+function subtractDays(date, days) {
+  return new Date(date.getTime() - days * 24 * 60 * 60 * 1000);
+}
+
+// Resolves a group-results entry's mention IDs / plain names into real (or
+// best-effort synthetic) users, so each can be recorded individually.
+// Real mentions (<@id>) are trivial. Plain "@Name" text (no ID) is resolved
+// via a guild member search; if that fails, falls back to a synthetic ID
+// derived from the name so the person still shows up on the leaderboard.
+async function resolveGroupEntryUsers(guild, entry) {
+  const resolved = [];
+
+  for (const id of entry.mentionIds) {
+    let username = id;
+    try {
+      const member = await guild.members.fetch(id);
+      username = member.displayName;
+    } catch {
+      // Member may have left the server; fall back to raw ID as the name.
+    }
+    resolved.push({ userId: id, username });
+  }
+
+  for (const name of entry.plainNames) {
+    let found = null;
+    if (guild) {
+      try {
+        const matches = await guild.members.fetch({ query: name, limit: 1 });
+        found = matches.first() || null;
+      } catch {
+        // search failed (e.g. missing permission) — fall through to synthetic ID
+      }
+    }
+    if (found) {
+      resolved.push({ userId: found.id, username: found.displayName });
+    } else {
+      // Synthetic, stable ID so repeated appearances of this name merge together.
+      resolved.push({ userId: `name:${name.toLowerCase()}`, username: name, unresolved: true });
+    }
+  }
+
+  return resolved;
+}
+
+// Records every user in a parsed group-results message. Returns a summary
+// for logging/replying with (counts + any names that couldn't be resolved
+// to a real Discord member).
+async function processGroupResults(message, groupResult) {
+  const messageDate = message.createdAt;
+  const dateKey = groupResult.isYesterday
+    ? dateKeyForDate(subtractDays(messageDate, 1))
+    : dateKeyForDate(messageDate);
+
+  let logged = 0;
+  let usersRecorded = 0;
+  const unresolvedNames = [];
+
+  for (const entry of groupResult.entries) {
+    const points = pointsForGuesses(entry.guesses, entry.failed);
+    const users = await resolveGroupEntryUsers(message.guild, entry);
+
+    for (const u of users) {
+      usersRecorded += 1;
+      if (u.unresolved) unresolvedNames.push(u.username);
+
+      const result = recordResult({
+        userId: u.userId,
+        username: u.username,
+        dateKey,
+        puzzle: 'group-summary',
+        guesses: entry.guesses,
+        failed: entry.failed,
+        points,
+      });
+      if (result.isNewBest) logged += 1;
+    }
+  }
+
+  return { dateKey, usersRecorded, logged, unresolvedNames };
 }
 
 function buildLeaderboardEmbed() {
@@ -112,6 +194,9 @@ async function backfillChannel(channel, { maxMessages = 5000, progressCallback }
   let scanned = 0;
   let logged = 0;
   let oldestSeen = null;
+  const matchedAuthors = new Set();
+  const seenAuthors = new Set();
+  const allUnresolvedNames = new Set();
 
   while (scanned < maxMessages) {
     const batch = await channel.messages.fetch({ limit: 100, before });
@@ -119,11 +204,25 @@ async function backfillChannel(channel, { maxMessages = 5000, progressCallback }
 
     for (const message of batch.values()) {
       scanned += 1;
+
+      // Check group-summary format first — this works even if posted by a bot
+      // (pre-made Wordle-tracking bots post these), unlike individual shares.
+      const groupResult = parseGroupResults(message.content);
+      if (groupResult) {
+        const summary = await processGroupResults(message, groupResult);
+        logged += summary.logged;
+        summary.unresolvedNames.forEach((n) => allUnresolvedNames.add(n));
+        matchedAuthors.add(`${message.author.username} (group summary)`);
+        continue;
+      }
+
       if (message.author.bot) continue;
+      seenAuthors.add(message.author.username);
 
       const parsed = parseWordleResult(message.content);
       if (!parsed) continue;
 
+      matchedAuthors.add(message.author.username);
       const points = pointsForGuesses(parsed.guesses, parsed.failed);
       const dateKey = dateKeyForDate(message.createdAt);
       const username = message.member?.displayName || message.author.username;
@@ -147,7 +246,7 @@ async function backfillChannel(channel, { maxMessages = 5000, progressCallback }
     if (batch.size < 100) break; // reached the start of the channel
   }
 
-  return { scanned, logged, oldestSeen };
+  return { scanned, logged, oldestSeen, matchedAuthors: [...matchedAuthors], seenAuthors: [...seenAuthors], unresolvedNames: [...allUnresolvedNames] };
 }
 
 client.once('ready', () => {
@@ -172,8 +271,31 @@ client.once('ready', () => {
 });
 
 client.on('messageCreate', async (message) => {
+  const inTrackedChannel = !WORDLE_CHANNEL_ID || message.channelId === WORDLE_CHANNEL_ID;
+
+  // Group-summary messages (from pre-made Wordle-tracking bots) are checked
+  // first since they're valid even when posted by another bot.
+  if (inTrackedChannel) {
+    const groupResult = parseGroupResults(message.content);
+    if (groupResult) {
+      try {
+        const summary = await processGroupResults(message, groupResult);
+        if (summary.logged > 0) {
+          const lines = [`📊 Logged ${summary.logged} result(s) from the group summary for **${summary.dateKey}**.`];
+          if (summary.unresolvedNames.length) {
+            lines.push(`⚠️ Couldn't match to a server member: ${summary.unresolvedNames.join(', ')}`);
+          }
+          await message.channel.send(lines.join('\n'));
+        }
+      } catch (err) {
+        console.error('Failed to process group results message:', err);
+      }
+      return;
+    }
+  }
+
   if (message.author.bot) return;
-  if (WORDLE_CHANNEL_ID && message.channelId !== WORDLE_CHANNEL_ID) {
+  if (!inTrackedChannel) {
     // Still allow commands to work in other channels, but skip parsing.
   } else {
     const parsed = parseWordleResult(message.content);
@@ -275,15 +397,69 @@ client.on('messageCreate', async (message) => {
     const statusMsg = await message.reply(`🔎 Scanning channel history (up to ${maxMessages} messages)... this may take a moment.`);
 
     try {
-      const { scanned, logged, oldestSeen } = await backfillChannel(message.channel, { maxMessages });
+      const { scanned, logged, oldestSeen, matchedAuthors, seenAuthors, unresolvedNames } = await backfillChannel(message.channel, { maxMessages });
       const oldestText = oldestSeen ? ` back to ${dateKeyForDate(oldestSeen)}` : '';
+      const authorSummary = `Saw messages from ${seenAuthors.length} user(s), matched Wordle results involving: ${matchedAuthors.join(', ') || 'none'}.`;
+      const unresolvedText = unresolvedNames.length
+        ? `\n⚠️ Couldn't match these names to a server member (tracked under their plain name instead): ${unresolvedNames.join(', ')}`
+        : '';
       await statusMsg.edit(
-        `✅ Scanned ${scanned} messages${oldestText}, logged ${logged} new/updated Wordle results. Here's the leaderboard:`
+        `✅ Scanned ${scanned} messages${oldestText}, logged ${logged} new/updated Wordle results.\n${authorSummary}${unresolvedText}\nHere's the leaderboard:`
       );
       await message.channel.send({ embeds: [buildLeaderboardEmbed()] });
     } catch (err) {
       console.error('Backfill failed:', err);
       await statusMsg.edit(`❌ Backfill failed: ${err.message}`);
+    }
+  } else if (content.startsWith('!scandebug')) {
+    // Diagnostic tool: shows a sample of recent messages that mention "wordle"
+    // but did NOT match the parser, so you can see why (screenshot instead of
+    // text, unusual formatting, etc). Usage: !scandebug [howManyToCheck]
+    if (!isAdmin(message)) {
+      await message.reply('Only server admins can run this.');
+      return;
+    }
+    const parts = message.content.trim().split(/\s+/);
+    const checkCount = parts[1] ? parseInt(parts[1], 10) : 200;
+
+    try {
+      const batch = await message.channel.messages.fetch({ limit: Math.min(checkCount, 100) });
+      const nearMisses = [];
+      let textMatches = 0;
+      let imageOnly = 0;
+
+      for (const m of batch.values()) {
+        if (m.author.bot) continue;
+        const parsed = parseWordleResult(m.content);
+        if (parsed) {
+          textMatches += 1;
+          continue;
+        }
+        const mentionsWordle = /wordle/i.test(m.content);
+        const hasImage = m.attachments.size > 0 || m.embeds.length > 0;
+        if (mentionsWordle || hasImage) {
+          nearMisses.push({
+            author: m.author.username,
+            preview: m.content ? m.content.slice(0, 80) : '(no text)',
+            hasImage,
+          });
+        }
+        if (!m.content && hasImage) imageOnly += 1;
+      }
+
+      const lines = [
+        `Checked last ${batch.size} messages: ${textMatches} matched the parser, ${nearMisses.length} near-misses found, ${imageOnly} were image/attachment-only with no text.`,
+      ];
+      if (nearMisses.length > 0) {
+        lines.push('', '**Near-misses (didn\'t match, but mention Wordle or have an attachment):**');
+        for (const nm of nearMisses.slice(0, 10)) {
+          lines.push(`• **${nm.author}**${nm.hasImage ? ' [has image/attachment]' : ''}: "${nm.preview}"`);
+        }
+      }
+      await message.reply(lines.join('\n').slice(0, 1900));
+    } catch (err) {
+      console.error('Scandebug failed:', err);
+      await message.reply(`❌ Debug scan failed: ${err.message}`);
     }
   }
 });

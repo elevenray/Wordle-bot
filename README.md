@@ -7,6 +7,9 @@ everyone's daily Wordle result (`Wordle 1,187 4/6`), tracks each person's
 
 ## How it works
 
+- Understands two message formats:
+  1. **Individual shares** — someone pastes their own `Wordle 1,187 4/6` result.
+  2. **Group-summary messages** — from pre-made Wordle-tracking bots that post one daily message grouping everyone by guess count (e.g. `4/6: <@user1> <@user2>`). This works even though it's posted by another bot. If the summary says "yesterday's results," the bot correctly logs it against yesterday's date, not today's.
 - Fewer guesses = more points: 1/6 → 6 pts, 2/6 → 5 pts, … 6/6 → 1 pt, failed (X/6) → 0 pts.
 - If someone posts more than once in a day, only their **best (lowest guess)** result counts.
 - All data is stored locally in `data/db.json` — no external database needed.
@@ -17,6 +20,7 @@ everyone's daily Wordle result (`Wordle 1,187 4/6`), tracks each person's
   - `!posttest` (admin only) — manually fires the exact daily auto-post, right now, no waiting
   - `!testresult <1-6 or X>` — logs a fake result for yourself (e.g. `!testresult 3`), useful for testing scoring/leaderboard without a real puzzle
   - `!backfill [maxMessages]` (admin only) — scans past messages in the channel and builds/updates the leaderboard from history (default scans up to 5000 messages)
+  - `!scandebug [howManyToCheck]` (admin only) — diagnostic tool: shows recent messages that mention "Wordle" or have an attachment but didn't match the parser, so you can see why (e.g. someone posting a screenshot instead of text)
 - Every day at a time you configure, the bot posts today's results + the updated leaderboard automatically.
 
 ## 1. Create the Discord bot
