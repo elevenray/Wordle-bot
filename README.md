@@ -1,66 +1,93 @@
 # Wordle Leaderboard Bot
 
-A self-hosted Discord bot that watches your Wordle channel, automatically parses everyone’s daily Wordle result (Wordle 1,187 4/6), tracks each person’s lowest guess count per day, tallies points into a running leaderboard, and auto-posts a progress update every day.
+A self-hosted Discord bot that watches your Wordle channel, automatically parses
+everyone's daily Wordle result (`Wordle 1,187 4/6`), tracks each person's
+**lowest guess count per day**, tallies points into a running leaderboard, and
+**auto-posts a progress update every day**.
 
-How it works
+## How it works
 
-	•	Fewer guesses = more points: 1/6 → 6 pts, 2/6 → 5 pts, … 6/6 → 1 pt, failed (X/6) → 0 pts.
-	•	If someone posts more than once in a day, only their best (lowest guess) result counts.
-	•	Data stored locally in data/db.json — no external database needed.
-	•	Commands: !leaderboard, !today, !wordlehelp.
-	Every day at a configured time, the bot posts today’s results + updated leaderboard automatically.
+- Fewer guesses = more points: 1/6 → 6 pts, 2/6 → 5 pts, … 6/6 → 1 pt, failed (X/6) → 0 pts.
+- If someone posts more than once in a day, only their **best (lowest guess)** result counts.
+- All data is stored locally in `data/db.json` — no external database needed.
+- Commands (type in the channel):
+  - `!leaderboard` — show current standings
+  - `!today` — show today's submitted results
+  - `!wordlehelp` — quick help message
+- Every day at a time you configure, the bot posts today's results + the updated leaderboard automatically.
 
-  
+## 1. Create the Discord bot
 
-	1.	discord.com/developers/applications → New Application → name it → Create.
-	2.	Bot tab → Add Bot → enable MESSAGE CONTENT INTENT.
-	3.	Copy the bot token (keep secret).
-	4.	OAuth2 → URL Generator: Scopes bot; Permissions: Send Messages, Read Message History, View Channels, Add Reactions, Embed Links. Open the generated URL, invite to your server.
+1. Go to https://discord.com/developers/applications → **New Application**.
+2. Name it (e.g. "Wordle Bot") → **Create**.
+3. Left sidebar → **Bot** → **Add Bot**.
+4. Under **Privileged Gateway Intents**, enable **MESSAGE CONTENT INTENT**. (Required — this is how the bot reads Wordle results.)
+5. Click **Reset Token** / **Copy** to get your bot token. Keep this secret.
+6. Left sidebar → **OAuth2** → **URL Generator**:
+   - Scopes: `bot`
+   - Bot Permissions: `Send Messages`, `Read Message History`, `View Channels`, `Add Reactions`, `Embed Links`
+   - Copy the generated URL, open it in your browser, and invite the bot to your server.
 
-2. Get your channel ID
+## 2. Get your channel ID
 
-User Settings → Advanced → Developer Mode (on). Right-click channel → Copy Channel ID.
+In Discord: **User Settings → Advanced → Developer Mode** (enable it). Then right-click
+your Wordle channel → **Copy Channel ID**.
 
-3. Configure
+## 3. Configure
 
-Rename .env.example → .env, fill in:
-DISCORD_TOKEN=your_bot_token_here
-WORDLE_CHANNEL_ID=your_channel_id_here
-POST_HOUR=21
-POST_MINUTE=0
-TIMEZONE=America/Los_Angeles
+1. Rename `.env.example` to `.env`.
+2. Fill in:
+   ```
+   DISCORD_TOKEN=your_bot_token_here
+   WORDLE_CHANNEL_ID=your_channel_id_here
+   POST_HOUR=21
+   POST_MINUTE=0
+   TIMEZONE=America/Los_Angeles
+   ```
+   `POST_HOUR`/`POST_MINUTE`/`TIMEZONE` control when the daily leaderboard auto-posts (24h format).
 
-4. Run locally (to test)
+## 4. Run it locally (to test)
 
+```bash
 npm install
 npm start
+```
 
-Look for Logged in as YourBot#1234. Post a Wordle result to test; try !leaderboard.
+You should see `Logged in as YourBot#1234` in the console. Post a Wordle result in your
+channel (e.g. `Wordle 1,187 4/6`) and the bot should react with ✅ and confirm it logged it.
+Try `!leaderboard` to see the standings.
 
-5. Deploy 24/7
+## 5. Deploy so it runs 24/7
 
-Railway (easiest)
+Any of these work well for a small bot like this:
 
-	1.	Push folder to GitHub.
-	2.	railway.app → New Project → Deploy from GitHub repo.
-	3.	Variables tab → add the same .env keys.
-	4.	Runs npm start automatically.
-	5.	Attach a Volume at /app/data so db.json survives redeploys.
+### Railway (easiest)
+1. Push this folder to a GitHub repo (or use Railway's CLI to deploy directly).
+2. https://railway.app → **New Project** → **Deploy from GitHub repo**.
+3. In the Railway project → **Variables**, add the same keys from `.env` (`DISCORD_TOKEN`, `WORDLE_CHANNEL_ID`, `POST_HOUR`, `POST_MINUTE`, `TIMEZONE`).
+4. Railway auto-detects Node.js and runs `npm start`. Done — it'll stay running.
+5. Note: Railway's filesystem is ephemeral on redeploys with the free tier — `data/db.json`
+   persists between restarts but not across redeploys unless you attach a **Volume**
+   (Railway → your service → **Volumes** → mount at `/app/data`). Recommended so your
+   leaderboard history isn't wiped when you push updates.
 
-Replit: new Node.js Repl, upload files, use Secrets tab instead of .env, enable “Always On”.
+### Replit
+1. Create a new Node.js Repl, upload these files.
+2. Add your `.env` values via Replit's **Secrets** tab instead of a `.env` file.
+3. Use Replit's "Always On" (or UptimeRobot pinging a tiny web endpoint) to keep it alive on free tiers.
 
-Own VPS/Pi:
+### Your own VPS / Raspberry Pi
+```bash
 npm install
 npm install -g pm2
 pm2 start index.js --name wordle-bot
-pm2 save && pm2 startup
+pm2 save
+pm2 startup   # follow the printed instructions to survive reboots
+```
 
+## Notes / things you can tweak
 
-Notes
-
-	•	Leave WORDLE_CHANNEL_ID blank to parse in any channel.
-	•	Change scoring in pointsForGuesses() in wordleParser.js.
-	•	Reset leaderboard: stop bot, delete data/db.json, restart.
-
-
-
+- **Restrict parsing to one channel**: already done via `WORDLE_CHANNEL_ID`. Leave it blank to parse in any channel the bot can see.
+- **Change scoring**: edit `pointsForGuesses()` in `wordleParser.js`.
+- **Multiple Wordle variants** (e.g. spelling in other languages) will need small regex tweaks in `wordleParser.js` — happy to help adjust if you use a variant like Wordle en français or Quordle.
+- **Reset the leaderboard** (e.g. for a new month/season): stop the bot, delete `data/db.json`, restart.
