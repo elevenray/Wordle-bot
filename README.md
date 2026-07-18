@@ -14,6 +14,9 @@ everyone's daily Wordle result (`Wordle 1,187 4/6`), tracks each person's
   - `!leaderboard` — show current standings
   - `!today` — show today's submitted results
   - `!wordlehelp` — quick help message
+  - `!posttest` (admin only) — manually fires the exact daily auto-post, right now, no waiting
+  - `!testresult <1-6 or X>` — logs a fake result for yourself (e.g. `!testresult 3`), useful for testing scoring/leaderboard without a real puzzle
+  - `!backfill [maxMessages]` (admin only) — scans past messages in the channel and builds/updates the leaderboard from history (default scans up to 5000 messages)
 - Every day at a time you configure, the bot posts today's results + the updated leaderboard automatically.
 
 ## 1. Create the Discord bot
